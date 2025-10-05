@@ -13,21 +13,25 @@ app.use(cors());
 app.use(express.json());
 
 /* -----------------------------------------------
- 🛠️  MySQL Connection
+ 🛠️  MySQL Connection Pool
 ----------------------------------------------- */
-const db = mysql.createConnection({
+const db = mysql.createPool({
   host: process.env.DB_HOST,
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
+  waitForConnections: true,
+  connectionLimit: 10,
+  queueLimit: 0,
 });
 
-db.connect((err) => {
+// Test connection and auto-create tables
+db.getConnection((err, connection) => {
   if (err) {
-    console.error(" MySQL connection error:", err);
+    console.error("❌ MySQL pool connection error:", err);
   } else {
+    console.log("✅ MySQL pool connected successfully");
 
-    // Auto-create tables if not exists
     const createDesignsTable = `
       CREATE TABLE IF NOT EXISTS user_designs (
         id BIGINT PRIMARY KEY,
@@ -40,7 +44,7 @@ db.connect((err) => {
         createdAt DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `;
-    
+
     const createUsersTable = `
       CREATE TABLE IF NOT EXISTS users (
         id INT AUTO_INCREMENT PRIMARY KEY,
@@ -58,18 +62,17 @@ db.connect((err) => {
         is_active BOOLEAN DEFAULT TRUE
       )
     `;
-    
-  
-    db.query(createDesignsTable, (err) => {
+
+    connection.query(createDesignsTable, (err) => {
       if (err) console.error("⚠️ Designs table creation error:", err);
       else console.log("✅ Table 'user_designs' is ready");
     });
-    
-    db.query(createUsersTable, (err) => {
+
+    connection.query(createUsersTable, (err) => {
       if (err) console.error("⚠️ Users table creation error:", err);
     });
-    
-    
+
+    connection.release();
   }
 });
 
@@ -80,32 +83,28 @@ app.post("/api/register", async (req, res) => {
   try {
     const { firstName, lastName, email, password, organization, role } = req.body;
 
-    // Validate required fields
     if (!firstName || !lastName || !email || !password || !organization || !role) {
-      return res.status(400).json({ 
+      return res.status(400).json({
         error: "All fields are required",
-        details: "firstName, lastName, email, password, organization, and role are required"
+        details: "firstName, lastName, email, password, organization, and role are required",
       });
     }
 
-    // Validate email format
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(email)) {
       return res.status(400).json({ error: "Invalid email format" });
     }
 
-    // Validate password strength
     if (password.length < 8) {
       return res.status(400).json({ error: "Password must be at least 8 characters long" });
     }
 
     if (!/(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/.test(password)) {
-      return res.status(400).json({ 
-        error: "Password must contain at least one uppercase letter, one lowercase letter, and one number" 
+      return res.status(400).json({
+        error: "Password must contain at least one uppercase letter, one lowercase letter, and one number",
       });
     }
 
-    // Check if user already exists
     const checkUserQuery = "SELECT id FROM users WHERE email = ?";
     db.query(checkUserQuery, [email], async (err, results) => {
       if (err) {
@@ -118,19 +117,15 @@ app.post("/api/register", async (req, res) => {
       }
 
       try {
-        // Hash password
         const saltRounds = 12;
         const passwordHash = await bcrypt.hash(password, saltRounds);
-        
-        // Generate unique user ID
         const userId = uuidv4();
-        
-        // Insert new user
+
         const insertUserQuery = `
           INSERT INTO users (user_id, first_name, last_name, email, password_hash, organization, role)
           VALUES (?, ?, ?, ?, ?, ?, ?)
         `;
-        
+
         db.query(
           insertUserQuery,
           [userId, firstName, lastName, email, passwordHash, organization, role],
@@ -150,8 +145,8 @@ app.post("/api/register", async (req, res) => {
                 email,
                 organization,
                 role,
-                createdAt: new Date().toISOString()
-              }
+                createdAt: new Date().toISOString(),
+              },
             });
           }
         );
@@ -177,7 +172,6 @@ app.post("/api/login", async (req, res) => {
       return res.status(400).json({ error: "Email and password are required" });
     }
 
-    // Find user by email
     const getUserQuery = "SELECT * FROM users WHERE email = ? AND is_active = TRUE";
     db.query(getUserQuery, [email], async (err, results) => {
       if (err) {
@@ -192,14 +186,12 @@ app.post("/api/login", async (req, res) => {
       const user = results[0];
 
       try {
-        // Verify password
         const isValidPassword = await bcrypt.compare(password, user.password_hash);
-        
+
         if (!isValidPassword) {
           return res.status(401).json({ error: "Invalid email or password" });
         }
 
-        // Update last login
         const updateLoginQuery = "UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE user_id = ?";
         db.query(updateLoginQuery, [user.user_id]);
 
@@ -213,8 +205,8 @@ app.post("/api/login", async (req, res) => {
             email: user.email,
             organization: user.organization,
             role: user.role,
-            lastLogin: new Date().toISOString()
-          }
+            lastLogin: new Date().toISOString(),
+          },
         });
       } catch (compareError) {
         console.error("❌ Password comparison error:", compareError);
@@ -252,7 +244,7 @@ app.post("/save", (req, res) => {
 });
 
 /* -----------------------------------------------
- 📋 2. Get All Designs for a User
+ 📋 Get All Designs for a User
 ----------------------------------------------- */
 app.get("/list/:userId", (req, res) => {
   const { userId } = req.params;
@@ -268,7 +260,7 @@ app.get("/list/:userId", (req, res) => {
 });
 
 /* -----------------------------------------------
- 🔍 3. Load a Single Design
+ 🔍 Load a Single Design
 ----------------------------------------------- */
 app.get("/load/:userId/:id", (req, res) => {
   const { userId, id } = req.params;
@@ -284,7 +276,7 @@ app.get("/load/:userId/:id", (req, res) => {
 });
 
 /* -----------------------------------------------
- ✏️ 4. Update an Existing Design
+ ✏️ Update an Existing Design
 ----------------------------------------------- */
 app.put("/update/:userId/:id", (req, res) => {
   const { userId, id } = req.params;
@@ -310,7 +302,7 @@ app.put("/update/:userId/:id", (req, res) => {
 });
 
 /* -----------------------------------------------
- 🗑️ 5. Delete a Design
+ 🗑️ Delete a Design
 ----------------------------------------------- */
 app.delete("/delete/:userId/:id", (req, res) => {
   const { userId, id } = req.params;
